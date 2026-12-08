@@ -19,6 +19,7 @@ public class PackageExporterSettings : ScriptableSingleton<PackageExporterSettin
     public bool excludeDirectoriesWithHyphen = true;
     public bool includeMetaFiles = true;
     public bool includeNestedPrefabs = true;
+    public bool includeVariantSources = true;
     public bool includeOtherComponentsInLog = false;
     public List<string> exclusionKeywords = new List<string>
     {

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.1 - 2026-12-09
+
+- Prefabバリアントの継承元（Prefab・FBX）を同梱するか、ネストPrefabとは個別に選択できます。GUI・JSONプロファイル・CLIに対応し、初期値はONです。
+
 ## 0.2.0 - 2026-10-28
 
 - 画面を開かずに実行できる入口`PackageExporterHeadless`を追加。`list` / `plan` / `export`の3モードとJSONの依頼・結果に対応。

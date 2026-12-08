@@ -230,12 +230,19 @@ public partial class PackageExporter
         var plannedAssets = new Dictionary<PackageExportItemResult, HashSet<string>>();
         foreach (string folder in selectedFolders)
         {
+            var variantSources = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
             HashSet<string> assets = CollectExportAssetPaths(
                 folder,
                 exclusionRegex,
                 overrideExclusionForSubfolders,
                 includeNestedPrefabs,
-                nestedPrefabSet);
+                nestedPrefabSet,
+                variantSources);
+            if (variantSources.Count > 0)
+            {
+                result.warnings.Add($"{Path.GetFileName(folder)} のバリアント継承元（{(includeVariantSources ? "含める" : "含めない")}設定）: "
+                    + string.Join(", ", variantSources));
+            }
             string packageFileName = BuildPackageFileName(Path.GetFileName(folder), dateString);
             string packagePath = Path.Combine(outPath, packageFileName);
             var item = new PackageExportItemResult

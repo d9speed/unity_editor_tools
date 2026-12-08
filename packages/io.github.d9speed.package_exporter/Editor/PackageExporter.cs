@@ -55,8 +55,10 @@ public partial class PackageExporter : EditorWindow
     [SerializeField] private bool excludeDirectoriesWithHyphen = true;
     [SerializeField] private bool includeMetaFiles = true;
     [SerializeField] private bool includeNestedPrefabs = true;
+    [SerializeField] private bool includeVariantSources = true;
     [SerializeField] private bool includeOtherComponentsInLog = false;
     [SerializeField] private bool pendingNestedPrefabSelection = false;
+    [SerializeField] private List<string> detectedVariantSourcePaths = new List<string>();
     [SerializeField] private List<string> detectedNestedPrefabPaths = new List<string>();
     [SerializeField] private List<string> detectedExcludedImageWarnings = new List<string>();
     [SerializeField] private List<string> detectedOutsideRootAssets = new List<string>();
@@ -96,6 +98,7 @@ public partial class PackageExporter : EditorWindow
         public bool excludeDirectoriesWithHyphen = true;
         public bool includeMetaFiles = true;
         public bool includeNestedPrefabs = true;
+        public bool includeVariantSources = true;
         public bool includeOtherComponentsInLog = false;
         public List<string> exclusionKeywords = new List<string>();
         public List<SubFolderSelectionJson> subFolderSelections = new List<SubFolderSelectionJson>();
@@ -290,6 +293,7 @@ public partial class PackageExporter : EditorWindow
         excludeDirectoriesWithHyphen = settings.excludeDirectoriesWithHyphen;
         includeMetaFiles = settings.includeMetaFiles;
         includeNestedPrefabs = settings.includeNestedPrefabs;
+        includeVariantSources = settings.includeVariantSources;
         includeOtherComponentsInLog = settings.includeOtherComponentsInLog;
     }
 
@@ -313,6 +317,7 @@ public partial class PackageExporter : EditorWindow
         settings.excludeDirectoriesWithHyphen = excludeDirectoriesWithHyphen;
         settings.includeMetaFiles = includeMetaFiles;
         settings.includeNestedPrefabs = includeNestedPrefabs;
+        settings.includeVariantSources = includeVariantSources;
         settings.includeOtherComponentsInLog = includeOtherComponentsInLog;
         EditorUtility.SetDirty(settings);
         settings.SaveSettings(true);
@@ -522,7 +527,7 @@ public partial class PackageExporter : EditorWindow
         }, button_export_class);
         exportButton.name = "start_export";
         footer.Add(exportButton);
-        cancelNestedPrefabSelectionButton = CreateButton("ネストPrefab選択をキャンセル", () =>
+        cancelNestedPrefabSelectionButton = CreateButton("事前チェックを閉じる", () =>
         {
             ResetNestedPrefabSelectionState();
             RefreshUI();
@@ -935,8 +940,23 @@ public partial class PackageExporter : EditorWindow
                 Undo.RecordObject(PackageExporterSettings.instance, "PackageExporter Nested Prefab Option Changed");
                 includeNestedPrefabs = value;
                 SaveWindowStateToSettings("PackageExporter Nested Prefab Option Changed", false);
-                RefreshUI();
+                ScheduleExportPrecheckScan();
             }));
+        }
+
+        if (detectedVariantSourcePaths.Count > 0)
+        {
+            precheckContainer.Add(CreateToggle("バリアントのソースPrefab・FBXを含める", includeVariantSources, value =>
+            {
+                includeVariantSources = value;
+                SaveWindowStateToSettings("PackageExporter Variant Source Option Changed");
+                ScheduleExportPrecheckScan();
+            }));
+            precheckContainer.Add(new HelpBox("共通パッケージで継承元を配布する場合はOFFにできます。インポート先には同じGUIDの継承元が必要です。", HelpBoxMessageType.Info));
+            foreach (string path in detectedVariantSourcePaths)
+            {
+                precheckContainer.Add(new Label(path) { style = { whiteSpace = WhiteSpace.Normal, fontSize = 11 } });
+            }
         }
 
         if (detectedExcludedImageWarnings.Count > 0)
@@ -1113,6 +1133,8 @@ public partial class PackageExporter : EditorWindow
     private bool TryReadProfileFromJson(string jsonPath, out ExportProfileJson profile)
     {
         profile = CreateCurrentProfile();
+        // Older profiles always included the source.
+        profile.includeVariantSources = true;
         try
         {
             string json = File.ReadAllText(jsonPath);
@@ -1208,6 +1230,7 @@ public partial class PackageExporter : EditorWindow
             excludeDirectoriesWithHyphen = excludeDirectoriesWithHyphen,
             includeMetaFiles = includeMetaFiles,
             includeNestedPrefabs = includeNestedPrefabs,
+            includeVariantSources = includeVariantSources,
             includeOtherComponentsInLog = includeOtherComponentsInLog,
             exclusionKeywords = new List<string>(PackageExporterSettings.instance.exclusionKeywords),
             subFolderSelections = ConvertSubFolderSelectionsToJsonList(subFolderSelections)
@@ -1230,6 +1253,7 @@ public partial class PackageExporter : EditorWindow
         excludeDirectoriesWithHyphen = profile.excludeDirectoriesWithHyphen;
         includeMetaFiles = profile.includeMetaFiles;
         includeNestedPrefabs = profile.includeNestedPrefabs;
+        includeVariantSources = profile.includeVariantSources;
         includeOtherComponentsInLog = profile.includeOtherComponentsInLog;
         subFolderSelections = ConvertSubFolderSelectionsToDictionary(profile.subFolderSelections);
         PackageExporterSettings.instance.exclusionKeywords = new List<string>(profile.exclusionKeywords ?? new List<string>());
@@ -1438,6 +1462,7 @@ public partial class PackageExporter : EditorWindow
     {
         pendingNestedPrefabSelection = false;
         detectedNestedPrefabPaths.Clear();
+        detectedVariantSourcePaths.Clear();
         detectedExcludedImageWarnings.Clear();
         detectedOutsideRootAssets.Clear();
     }
@@ -1455,7 +1480,12 @@ public partial class PackageExporter : EditorWindow
             }
 
             CancelScheduledExportPrecheckScan();
+            bool hadVariantSourceOption = detectedVariantSourcePaths.Count > 0;
             UpdateExportPrecheck(selectedFolders, exclusionRegex);
+            if (!hadVariantSourceOption && detectedVariantSourcePaths.Count > 0)
+            {
+                return;
+            }
             if (!ConfirmOutsideRootAssets())
             {
                 return;
@@ -1584,7 +1614,8 @@ public partial class PackageExporter : EditorWindow
         Regex exclusionRegex,
         bool overrideExclusion,
         bool includeNestedPrefabDependencies,
-        HashSet<string> detectedNestedPrefabSet)
+        HashSet<string> detectedNestedPrefabSet,
+        ISet<string> variantSources = null)
     {
         HashSet<string> assetPathsToExport = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         HashSet<string> visitedAssetPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -1602,7 +1633,8 @@ public partial class PackageExporter : EditorWindow
                 detectedNestedPrefabSet,
                 assetPathsToExport,
                 visitedAssetPaths,
-                false);
+                false,
+                variantSources);
         }
 
         return assetPathsToExport;
@@ -1658,7 +1690,8 @@ public partial class PackageExporter : EditorWindow
         HashSet<string> detectedNestedPrefabSet,
         HashSet<string> assetPathsToExport,
         HashSet<string> visitedAssetPaths,
-        bool isDependency)
+        bool isDependency,
+        ISet<string> variantSources)
     {
         if (string.IsNullOrEmpty(assetPath))
         {
@@ -1670,9 +1703,7 @@ public partial class PackageExporter : EditorWindow
                 folder,
                 exclusionRegex,
                 overrideExclusion,
-                isDependency,
-                includeNestedPrefabDependencies,
-                detectedNestedPrefabSet))
+                isDependency))
         {
             return;
         }
@@ -1684,11 +1715,29 @@ public partial class PackageExporter : EditorWindow
 
         assetPathsToExport.Add(assetPath);
 
+        string variantSource = GetVariantSourcePath(assetPath);
         string[] dependencies = AssetDatabase.GetDependencies(assetPath, false);
         foreach (string dependencyPath in dependencies)
         {
             if (string.IsNullOrEmpty(dependencyPath)
                 || dependencyPath.Equals(assetPath, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (dependencyPath.Equals(variantSource, StringComparison.OrdinalIgnoreCase))
+            {
+                if (!ShouldSkipAssetPath(dependencyPath, folder, exclusionRegex, overrideExclusion, true))
+                {
+                    variantSources?.Add(dependencyPath);
+                }
+                if (!includeVariantSources)
+                {
+                    continue;
+                }
+            }
+            else if (!includeNestedPrefabDependencies && detectedNestedPrefabSet != null
+                && detectedNestedPrefabSet.Contains(dependencyPath))
             {
                 continue;
             }
@@ -1702,8 +1751,22 @@ public partial class PackageExporter : EditorWindow
                 detectedNestedPrefabSet,
                 assetPathsToExport,
                 visitedAssetPaths,
-                true);
+                true,
+                variantSources);
         }
+    }
+
+    private static string GetVariantSourcePath(string assetPath)
+    {
+        if (!assetPath.EndsWith(".prefab", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        var root = AssetDatabase.LoadAssetAtPath<GameObject>(assetPath);
+        return root != null && PrefabUtility.GetPrefabAssetType(root) == PrefabAssetType.Variant
+            ? AssetDatabase.GetAssetPath(PrefabUtility.GetCorrespondingObjectFromSource(root))
+            : null;
     }
 
     private bool ShouldSkipAssetPath(
@@ -1711,33 +1774,14 @@ public partial class PackageExporter : EditorWindow
         string folder,
         Regex exclusionRegex,
         bool overrideExclusion,
-        bool isDependency,
-        bool includeNestedPrefabDependencies,
-        HashSet<string> detectedNestedPrefabSet)
+        bool isDependency)
     {
         if (ShouldSkipByExclusion(assetPath, folder, exclusionRegex, overrideExclusion))
         {
             return true;
         }
 
-        if (!isDependency)
-        {
-            return false;
-        }
-
-        if (excludeDirectoriesWithHyphen && assetPath.Contains("-"))
-        {
-            return true;
-        }
-
-        if (!includeNestedPrefabDependencies
-            && detectedNestedPrefabSet != null
-            && detectedNestedPrefabSet.Contains(assetPath))
-        {
-            return true;
-        }
-
-        return false;
+        return isDependency && excludeDirectoriesWithHyphen && assetPath.Contains("-");
     }
 
     private bool ShouldSkipByExclusion(string assetPath, string folder, Regex exclusionRegex, bool overrideExclusion)
@@ -1904,8 +1948,10 @@ public partial class PackageExporter : EditorWindow
 
         detectedNestedPrefabPaths = nestedPrefabs;
         detectedExcludedImageWarnings = excludedImageWarnings;
-        detectedOutsideRootAssets = DetectOutsideRootAssets(selectedFolders, exclusionRegex, nestedPrefabs);
-        pendingNestedPrefabSelection = nestedPrefabs.Count > 0 || excludedImageWarnings.Count > 0;
+        var variantSources = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+        detectedOutsideRootAssets = DetectOutsideRootAssets(selectedFolders, exclusionRegex, nestedPrefabs, variantSources);
+        detectedVariantSourcePaths = variantSources.ToList();
+        pendingNestedPrefabSelection = nestedPrefabs.Count > 0 || variantSources.Count > 0 || excludedImageWarnings.Count > 0;
         RefreshUI();
         if (nestedPrefabs.Count > 0)
         {
@@ -1921,13 +1967,8 @@ public partial class PackageExporter : EditorWindow
 
     private string AllowedAssetRoots => allowedRootsOverride ?? PackageExportAssetRootGuard.GetAllowedRootsSetting();
 
-    private List<string> DetectOutsideRootAssets(List<string> selectedFolders, Regex exclusionRegex, List<string> nestedPrefabs)
+    private List<string> DetectOutsideRootAssets(List<string> selectedFolders, Regex exclusionRegex, List<string> nestedPrefabs, ISet<string> variantSources)
     {
-        if (PackageExportAssetRootGuard.ParseRoots(AllowedAssetRoots).Count == 0)
-        {
-            return new List<string>();
-        }
-
         var nestedPrefabSet = new HashSet<string>(nestedPrefabs ?? new List<string>(), StringComparer.OrdinalIgnoreCase);
         var allAssets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (string folder in selectedFolders)
@@ -1937,7 +1978,8 @@ public partial class PackageExporter : EditorWindow
                 exclusionRegex,
                 overrideExclusionForSubfolders,
                 includeNestedPrefabs,
-                nestedPrefabSet));
+                nestedPrefabSet,
+                variantSources));
         }
 
         return PackageExportAssetRootGuard.FindOutsideRoot(allAssets, AllowedAssetRoots);
@@ -2014,7 +2056,7 @@ public partial class PackageExporter : EditorWindow
                 continue;
             }
 
-            if (ShouldSkipAssetPath(texturePath, folder, exclusionRegex, overrideExclusion, true, true, null))
+            if (ShouldSkipAssetPath(texturePath, folder, exclusionRegex, overrideExclusion, true))
             {
                 warnings.Add($"{prefabPath} -> {texturePath}");
             }
@@ -2095,9 +2137,7 @@ public partial class PackageExporter : EditorWindow
                         folder,
                         exclusionRegex,
                         overrideExclusion,
-                        true,
-                        true,
-                        null))
+                        true))
                 {
                     continue;
                 }
@@ -3517,8 +3557,8 @@ public partial class PackageExporter : EditorWindow
     private Regex BuildExclusionRegex()
     {
         var keywords = PackageExporterSettings.instance.exclusionKeywords;
-        string pattern = string.Join("|", keywords.Select(Regex.Escape));
-        return new Regex(pattern, RegexOptions.IgnoreCase);
+        string pattern = string.Join("|", keywords.Where(keyword => !string.IsNullOrEmpty(keyword)).Select(Regex.Escape));
+        return pattern.Length == 0 ? null : new Regex(pattern, RegexOptions.IgnoreCase);
     }
 
     /// <summary>
@@ -3530,7 +3570,7 @@ public partial class PackageExporter : EditorWindow
         foreach (string guid in guids)
         {
             string assetPath = AssetDatabase.GUIDToAssetPath(guid);
-            if (exclusionRegex.IsMatch(assetPath))
+            if (exclusionRegex?.IsMatch(assetPath) == true)
                 return true;
         }
         return false;
