@@ -122,6 +122,7 @@ namespace D9speed.NvencGpu.Editor
                     : "NVIDIA / D3D11専用。画像をGPU内でNVENCへ渡し、停止後にMP4へ格納します。アルファなし・音声なし。", MessageType.Info);
             }
             EditorGUILayout.LabelField(SystemInfo.graphicsDeviceName);
+            bool size_ready = true;
             using (new EditorGUI.DisabledScope(busy))
             {
                 EditorGUI.BeginChangeCheck();
@@ -129,8 +130,14 @@ namespace D9speed.NvencGpu.Editor
                 if (EditorGUI.EndChangeCheck()) { preview.Dispose(); preview_error = null; }
                 if (game_view)
                 {
-                    Vector2Int size = busy ? recording_size : game_view_size();
-                    EditorGUILayout.LabelField("出力解像度", EditorApplication.isPlaying ? $"{size.x} × {size.y} px" : "Playモードで自動取得");
+                    string resolution = "Playモードで自動取得";
+                    if (EditorApplication.isPlaying)
+                    {
+                        var size = busy ? recording_size : game_view_size(out _);
+                        size_ready = valid_game_view_size(size);
+                        resolution = size_ready ? $"{size.x} × {size.y} px" : "Game Viewの描画サイズを確認してください";
+                    }
+                    EditorGUILayout.LabelField("出力解像度", resolution);
                     EditorGUILayout.HelpBox("Game Viewに表示されたゲーム画面全体を、UIも含めて保存します。", MessageType.None);
                 }
                 else
@@ -174,7 +181,7 @@ namespace D9speed.NvencGpu.Editor
             if (!EditorApplication.isPlaying) EditorGUILayout.HelpBox("Playモードで録画を開始してください。", MessageType.None);
             if (mode == capture_mode.seconds) EditorGUILayout.HelpBox("録画秒数 × FPSのフレーム数で自動停止します。", MessageType.None);
             if (!game_view && mode != capture_mode.single_frame_png && with_alpha) EditorGUILayout.HelpBox("ProResは大容量です。VulkanのMOVはプリマルチプライド、CPUはストレートアルファ。PNG出力時にストレートへ変換します。", MessageType.None);
-            using (new EditorGUI.DisabledScope(!EditorApplication.isPlaying || busy))
+            using (new EditorGUI.DisabledScope(!EditorApplication.isPlaying || busy || !size_ready))
                 if (GUILayout.Button(mode == capture_mode.single_frame_png ? "PNGを保存" : "録画開始")) EditorApplication.delayCall += start;
             if (mode != capture_mode.single_frame_png)
                 using (new EditorGUI.DisabledScope(!recording))
@@ -216,7 +223,7 @@ namespace D9speed.NvencGpu.Editor
                     throw new InvalidOperationException("他の録画を停止してから開始してください。");
                 if (!game_view && texture_source == null && source_camera == null)
                     throw new ArgumentException("カメラまたはRenderTextureを指定してください。");
-                recording_size = game_view ? game_view_size() : new Vector2Int(options.width, options.height);
+                recording_size = game_view ? game_view_size(out _) : new Vector2Int(options.width, options.height);
                 int width = recording_size.x, height = recording_size.y;
                 if (mode == capture_mode.single_frame_png)
                 {
@@ -343,20 +350,28 @@ namespace D9speed.NvencGpu.Editor
             if (frames > int.MaxValue) throw new ArgumentException("録画秒数が長すぎます。");
             return Math.Max(1, (int)frames);
         }
-        Vector2Int game_view_size()
+        Vector2Int game_view_size(out bool rounded)
         {
-            return mode == capture_mode.single_frame_png ? new Vector2Int(Screen.width, Screen.height)
-                : new Vector2Int(Screen.width & ~1, Screen.height & ~1);
+            // Screen.width/height can refer to this recorder window inside OnGUI.
+            PlayModeWindow.GetRenderingResolution(out uint width, out uint height);
+            var pixels = new Vector2Int((int)width, (int)height);
+            var size = mode == capture_mode.single_frame_png ? pixels
+                : new Vector2Int(pixels.x & ~1, pixels.y & ~1);
+            rounded = size != pixels;
+            return size;
+        }
+        bool valid_game_view_size(Vector2Int size)
+        {
+            int minimum = mode == capture_mode.single_frame_png ? 1 : 16;
+            return size.x >= minimum && size.y >= minimum;
         }
         void match_game_view_size()
         {
-            int game_width = Screen.width, game_height = Screen.height;
-            var size = game_view_size();
+            var size = game_view_size(out bool rounded);
+            if (!valid_game_view_size(size)) { status = "Game Viewのサイズが録画可能な範囲より小さいです。"; return; }
             int width = size.x, height = size.y;
-            int minimum = mode == capture_mode.single_frame_png ? 1 : 16;
-            if (width < minimum || height < minimum) { status = "Game Viewのサイズが録画可能な範囲より小さいです。"; return; }
             options.width = width; options.height = height;
-            status = width == game_width && height == game_height
+            status = !rounded
                 ? $"キャプチャサイズをGame Viewに合わせました: {width}×{height}"
                 : $"Game Viewのサイズを録画可能な偶数へ調整しました: {width}×{height}";
         }
